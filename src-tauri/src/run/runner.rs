@@ -2,10 +2,10 @@
 
 use super::progress::{Progress, StdoutFollower};
 use crate::engine::{self, Verdict};
-use crate::shared::domain::{Counts, Outcome, Run, SyncMode};
+use crate::shared::domain::{Counts, Outcome, Run, SavedSync, SyncMode};
 use crate::shared::error_messages::{self, Explanation};
 use crate::shared::history_store;
-use crate::shared::preview_memo::Admitted;
+use crate::shared::preview_memo::{Admitted, PreviewMemo};
 use crate::shared::storage::Storage;
 use chrono::Local;
 use std::fs;
@@ -115,6 +115,31 @@ enum StartError {
 /// Progress is reported at most this often (the engine can print thousands of lines a second).
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
+/// Confirms the preview of `sync` and starts its Run, back to back, so the check of A in `confirm`
+/// and the start of the engine have no gap between them.
+///
+/// The outer `Err` means the Run was refused and nothing started: another Run is in flight, or
+/// `PreviewMemo::confirm` said no. The inner `Result` is the answer of `run`. A caller that acts
+/// after a Run, such as closing the app, acts only on the inner one.
+///
+/// A Run in flight is refused before `confirm`, so the preview stays valid for a retry.
+/// `run` keeps its own check of the slot, because a Run can still start between the two.
+pub fn confirm_and_run(
+    storage: &Storage,
+    memo: &PreviewMemo,
+    active: &ActiveRun,
+    token: Option<&str>,
+    sync: &SavedSync,
+    consent: bool,
+    on_progress: impl FnMut(&Progress),
+) -> Result<Result<Run, Explanation>, Explanation> {
+    if active.is_running() {
+        return Err(error_messages::run_already_in_progress());
+    }
+    let admitted = memo.confirm(token, sync, consent)?;
+    Ok(run(storage, admitted, active, on_progress))
+}
+
 /// Real run. It always returns the recorded `Run`: outcome `Ok`, `Error` or `Cancelled`, also when
 /// the engine cannot be started. It returns `Err` only when the history cannot be written.
 ///
@@ -215,6 +240,81 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::domain::{Preview, sample_sync};
+    use std::process::{Command, Stdio};
+
+    /// A process that outlives the test, in the slot of `active`: a Run is in flight until the
+    /// returned guard drops and kills it.
+    fn run_in_flight(active: &ActiveRun) -> SlotGuard<'_> {
+        #[cfg(windows)]
+        let mut idle = Command::new("ping");
+        #[cfg(windows)]
+        idle.args(["-n", "60", "127.0.0.1"]);
+        #[cfg(unix)]
+        let mut idle = Command::new("sleep");
+        #[cfg(unix)]
+        idle.arg("60");
+        let child = idle.stdout(Stdio::null()).spawn().unwrap();
+        *active.slot() = Some(child);
+        SlotGuard(active)
+    }
+
+    /// Real folders, a memo holding a good preview of them, and the token of that preview.
+    fn previewed() -> (tempfile::TempDir, Storage, PreviewMemo, SavedSync, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let (a, b) = (temp.path().join("A"), temp.path().join("B"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("uno.txt"), "uno").unwrap();
+        let sync = SavedSync {
+            source: a.to_str().unwrap().into(),
+            destination: b.to_str().unwrap().into(),
+            ..sample_sync()
+        };
+        let memo = PreviewMemo::default();
+        let (_, token) = memo
+            .preview(
+                memo.begin(),
+                &sync.source,
+                &sync.destination,
+                sync.mode,
+                || Ok(Preview::default()),
+            )
+            .unwrap();
+        let storage = Storage::at(temp.path().join("ColomboSync"));
+        (temp, storage, memo, sync, token.unwrap())
+    }
+
+    #[test]
+    fn a_run_refused_because_another_is_in_flight_keeps_its_preview() {
+        let (_temp, storage, memo, sync, token) = previewed();
+        let active = ActiveRun::default();
+        let in_flight = run_in_flight(&active);
+
+        let result = confirm_and_run(&storage, &memo, &active, Some(&token), &sync, false, |_| {});
+
+        assert_eq!(
+            result.err(),
+            Some(error_messages::run_already_in_progress())
+        );
+        drop(in_flight);
+        assert!(
+            memo.confirm(Some(&token), &sync, false).is_ok(),
+            "the token still confirms once the slot is free"
+        );
+    }
+
+    #[test]
+    fn a_run_that_confirm_refuses_is_refused_before_anything_starts() {
+        let (_temp, storage, memo, sync, _) = previewed();
+        let active = ActiveRun::default();
+
+        let result = confirm_and_run(&storage, &memo, &active, None, &sync, false, |_| {});
+
+        assert_eq!(result.err(), Some(error_messages::run_without_preview()));
+        assert!(!active.is_running());
+        assert!(!storage.history_file().exists(), "nothing was recorded");
+    }
 
     #[test]
     fn exit_request_is_remembered_even_when_no_run_is_active() {

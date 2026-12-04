@@ -21,25 +21,27 @@ pub async fn run_sync(
     consent: bool,
 ) -> Result<RunReport, Explanation> {
     let storage = Storage::from_env()?;
-    // On a blocking thread: `confirm` reads A, and a disconnected share can take a minute to answer.
-    let admitted = blocking({
-        let app = app.clone();
-        let sync = sync.clone();
-        move || {
-            app.state::<PreviewMemo>()
-                .confirm(preview_token.as_deref(), &sync, consent)
-        }
-    })
-    .await?;
+    // One blocking thread for the confirmation and the run, back to back: `confirm` reads A, and
+    // the engine starts right after, with no thread switch between them. A disconnected share can
+    // take a minute to answer.
+    // The `?` returns a refusal before the check below: nothing ran, so no exit.
     let run = blocking({
         let app = app.clone();
         move || {
-            runner::run(&storage, admitted, &app.state::<ActiveRun>(), |progress| {
-                let _ = app.emit("run-progress", progress);
-            })
+            runner::confirm_and_run(
+                &storage,
+                &app.state::<PreviewMemo>(),
+                &app.state::<ActiveRun>(),
+                preview_token.as_deref(),
+                &sync,
+                consent,
+                |progress| {
+                    let _ = app.emit("run-progress", progress);
+                },
+            )
         }
     })
-    .await;
+    .await?;
     // The user confirmed closing the window during the run: the history line is already written.
     if app.state::<ActiveRun>().exit_when_done() {
         app.exit(0);

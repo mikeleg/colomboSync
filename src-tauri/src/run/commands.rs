@@ -1,7 +1,7 @@
 //! Thin `#[tauri::command]` wrappers for a Run: the engine runs on a blocking thread so the UI
 //! never freezes.
 
-use super::runner::{self, ActiveRun};
+use super::runner::{self, ActiveRun, RunError};
 use crate::shared::blocking::blocking;
 use crate::shared::domain::{RunReport, SavedSync};
 use crate::shared::error_messages::Explanation;
@@ -26,10 +26,8 @@ pub async fn run_sync(
     // can take a minute to answer.
     let ran = blocking({
         let app = app.clone();
-        // `blocking` merges its own `Err` (the task died) with the closure's. The closure returns
-        // `Ok`, so only a died task comes out of `blocking` as `Err`.
         move || {
-            Ok(runner::confirm_and_run(
+            runner::confirm_and_run(
                 &storage,
                 &app.state::<PreviewMemo>(),
                 &app.state::<ActiveRun>(),
@@ -39,16 +37,16 @@ pub async fn run_sync(
                 |progress| {
                     let _ = app.emit("run-progress", progress);
                 },
-            ))
+            )
         }
     })
     .await;
     // A refusal means nothing ran, so it returns before the exit check. A task that died, or a
     // Run that ended in any way, still goes through the check.
     let run = match ran {
-        Ok(Err(refusal)) => return Err(refusal),
-        Ok(Ok(run)) => run,
-        Err(died) => Err(died),
+        Err(RunError::Refused(refusal)) => return Err(refusal),
+        Err(RunError::Failed(failure)) => Err(failure),
+        Ok(run) => Ok(run),
     };
     // The user confirmed closing the window during the run, so the app exits now.
     if app.state::<ActiveRun>().exit_when_done() {

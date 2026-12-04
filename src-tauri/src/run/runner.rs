@@ -112,11 +112,13 @@ enum StartError {
     Failed(io::Error),
 }
 
-/// Why `run` returned no `Run`.
-#[derive(Debug)]
+/// Why a Run returned no `Run`.
+#[derive(Debug, PartialEq)]
 pub enum RunError {
-    /// Another Run took the slot first. The engine did not start and nothing was recorded.
-    Busy,
+    /// The Run was refused: another Run is in flight, or `PreviewMemo::confirm` said no. The
+    /// engine did not start and nothing was recorded. A caller that acts after a Run, such as
+    /// closing the app, does not act on it.
+    Refused(Explanation),
     /// The Run could not be prepared, followed or recorded.
     Failed(Explanation),
 }
@@ -130,16 +132,9 @@ impl From<Explanation> for RunError {
 /// Progress is reported at most this often (the engine can print thousands of lines a second).
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// Confirms the preview of `sync` and starts its Run, back to back. The check of A in `confirm`
-/// and the start of the engine have a short gap between them.
-///
-/// The outer `Err` means the Run was refused and nothing started: another Run is in flight, or
-/// `PreviewMemo::confirm` said no. The inner `Result` is the answer of `run`. A caller that acts
-/// after a Run, such as closing the app, acts only on the inner one.
-///
-/// A Run in flight is refused before `confirm`, so the preview usually stays valid for a retry.
-/// Another Run can still take the slot after that check. `run` then says `Busy`, which is also
-/// an outer `Err`. In that rare race `confirm` has used up the preview.
+/// Confirms the preview of `sync` and starts its Run, back to back. A Run in flight is refused
+/// before `confirm`, so the preview stays valid for a retry. Another Run can still take the slot
+/// after that check. `run` then refuses too, and `confirm` has already used up the preview.
 pub fn confirm_and_run(
     storage: &Storage,
     memo: &PreviewMemo,
@@ -148,24 +143,22 @@ pub fn confirm_and_run(
     sync: &SavedSync,
     consent: bool,
     on_progress: impl FnMut(&Progress),
-) -> Result<Result<Run, Explanation>, Explanation> {
+) -> Result<Run, RunError> {
     if active.is_running() {
-        return Err(error_messages::run_already_in_progress());
+        return Err(RunError::Refused(error_messages::run_already_in_progress()));
     }
-    let admitted = memo.confirm(token, sync, consent)?;
-    match run(storage, admitted, active, on_progress) {
-        Err(RunError::Busy) => Err(error_messages::run_already_in_progress()),
-        Err(RunError::Failed(explanation)) => Ok(Err(explanation)),
-        Ok(run) => Ok(Ok(run)),
-    }
+    let admitted = memo
+        .confirm(token, sync, consent)
+        .map_err(RunError::Refused)?;
+    run(storage, admitted, active, on_progress)
 }
 
 /// Real run. `Ok(Run)` means the history line is written. Its outcome is `Ok`, `Error` or
 /// `Cancelled`, also when the engine cannot be started.
 ///
-/// It returns `Err(RunError::Busy)` when another Run holds the slot. In that case nothing started.
-/// It returns `Err(RunError::Failed)` when the logs folder cannot be made, when the engine
-/// cannot be followed, or when the history cannot be written.
+/// It returns `Err(RunError::Refused)` when another Run holds the slot. In that case nothing
+/// started. It returns `Err(RunError::Failed)` when the logs folder cannot be made, when the
+/// engine cannot be followed, or when the history cannot be written.
 ///
 /// The caller must hold an `Admitted` from `PreviewMemo::confirm`. That call checked the token,
 /// the consent, the path rules and MirrorGuard for the sync it holds. `run` takes A, B, the mode,
@@ -219,7 +212,9 @@ pub fn run(
     };
     let mut stdout = match active.start(mode, source, destination, &log) {
         Ok(stdout) => stdout,
-        Err(StartError::Busy) => return Err(RunError::Busy),
+        Err(StartError::Busy) => {
+            return Err(RunError::Refused(error_messages::run_already_in_progress()));
+        }
         // The engine could not even start: a failed Run like any other, in the history.
         Err(StartError::Failed(error)) => {
             return save(Verdict::Error {
@@ -319,7 +314,7 @@ mod tests {
 
         assert_eq!(
             result.err(),
-            Some(error_messages::run_already_in_progress())
+            Some(RunError::Refused(error_messages::run_already_in_progress()))
         );
         drop(in_flight);
         assert!(
@@ -329,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_finds_the_slot_taken_says_busy_and_records_nothing() {
+    fn a_run_that_finds_the_slot_taken_is_refused_and_records_nothing() {
         let (_temp, storage, memo, sync, token) = previewed();
         let admitted = memo.confirm(Some(&token), &sync, false).unwrap();
         let active = ActiveRun::default();
@@ -337,7 +332,10 @@ mod tests {
 
         let result = run(&storage, admitted, &active, |_| {});
 
-        assert!(matches!(result, Err(RunError::Busy)), "{result:?}");
+        assert_eq!(
+            result.err(),
+            Some(RunError::Refused(error_messages::run_already_in_progress()))
+        );
         assert!(!storage.history_file().exists(), "nothing was recorded");
     }
 
@@ -348,7 +346,10 @@ mod tests {
 
         let result = confirm_and_run(&storage, &memo, &active, None, &sync, false, |_| {});
 
-        assert_eq!(result.err(), Some(error_messages::run_without_preview()));
+        assert_eq!(
+            result.err(),
+            Some(RunError::Refused(error_messages::run_without_preview()))
+        );
         assert!(!active.is_running());
         assert!(!storage.history_file().exists(), "nothing was recorded");
     }

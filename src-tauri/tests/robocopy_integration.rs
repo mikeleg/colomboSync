@@ -4,7 +4,7 @@
 mod common;
 
 use colombo_sync_lib::history;
-use colombo_sync_lib::run::runner::{self, ActiveRun};
+use colombo_sync_lib::run::runner::{self, ActiveRun, RunError};
 use colombo_sync_lib::shared::domain::{Cause, Folder, Outcome, Run, SavedSync, SyncMode};
 use colombo_sync_lib::shared::error_messages::{self, Explanation};
 use colombo_sync_lib::shared::mirror_guard;
@@ -312,7 +312,9 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_in_preview_and_refused_by_co
     fs::remove_file(a.join("keep.txt")).unwrap();
     assert_eq!(
         confirm_run(token.as_deref()),
-        Some(Explanation::from(mirror_guard::SOURCE_EMPTY))
+        Some(RunError::Refused(Explanation::from(
+            mirror_guard::SOURCE_EMPTY
+        )))
     );
     assert!(b.join("precious.txt").exists());
     assert!(!storage.history_file().exists(), "nothing was recorded");
@@ -324,7 +326,9 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_in_preview_and_refused_by_co
     fs::remove_dir_all(&a).unwrap();
     assert_eq!(
         confirm_run(token.as_deref()),
-        Some(Explanation::from(mirror_guard::SOURCE_EMPTY))
+        Some(RunError::Refused(Explanation::from(
+            mirror_guard::SOURCE_EMPTY
+        )))
     );
     assert!(b.join("precious.txt").exists());
     assert!(!storage.history_file().exists(), "nothing was recorded");
@@ -350,7 +354,10 @@ fn confirm_and_run_runs_the_confirmed_sync_and_refuses_a_run_without_its_preview
     let (_, token) = preview_in(&memo, &sync.source, &sync.destination, sync.mode).unwrap();
 
     let refused = runner::confirm_and_run(&storage, &memo, &active, None, &sync, true, |_| {});
-    assert_eq!(refused.err(), Some(error_messages::run_without_preview()));
+    assert_eq!(
+        refused.err(),
+        Some(RunError::Refused(error_messages::run_without_preview()))
+    );
     assert!(!b.exists(), "a refused run copies nothing");
     assert!(!storage.history_file().exists(), "nothing was recorded");
 
@@ -363,7 +370,6 @@ fn confirm_and_run_runs_the_confirmed_sync_and_refuses_a_run_without_its_preview
         true,
         |_| {},
     )
-    .unwrap()
     .unwrap();
     assert_eq!(run.outcome, Outcome::Ok);
     assert_eq!(

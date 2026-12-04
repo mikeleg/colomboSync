@@ -102,7 +102,7 @@ pub async fn preview_sync(
 /// mapped drive can take seconds to answer and must not freeze the UI.
 #[tauri::command]
 pub async fn browse_folders(path: String) -> Result<FolderListing, Explanation> {
-    blocking(move || Ok(folder_browser::browse(&path)))
+    blocking::<_, Explanation>(move || Ok(folder_browser::browse(&path)))
         .await
         .map_err(|_| error_messages::cannot_open_folder())
 }

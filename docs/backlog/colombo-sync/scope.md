@@ -203,11 +203,11 @@ This section replaces the parts of "Decisions 2026-11-07 (mirror consent in Rust
 - **A `Ticket` numbers the Preview when the request arrives.** `preview_sync` calls `PreviewMemo::begin` on the command task, before the blocking thread starts. `begin` also makes every earlier token stale. `preview` takes the `Ticket` by value. Only `begin` makes a `Ticket`. Two requests keep their order, even when the blocking threads run them in the reverse order. Now that `preview` owns the rules, the `Ticket` keeps the numbering at request time.
 - **`confirm` runs on a blocking thread.** It calls `canonicalize` and `read_dir` on A. A disconnected share can block that call for up to a minute.
 - **Confirm and run share one blocking closure.** `runner::confirm_and_run` calls `confirm` and then `runner::run`, back to back. This keeps the gap between the last MirrorGuard check on A and the engine start as short as possible.
-  - The outer `Err` of `confirm_and_run` is a refusal. Nothing ran, so `run_sync` returns the `Explanation` through `?` before it checks `exit_when_done`. A refusal never closes the app.
-  - The inner `Result` is the answer of `runner::run`. Only then `run_sync` can exit.
-  - A blocking task that died (a panic) is not a refusal. `run_sync` still checks `exit_when_done` for it, as before this change, and then returns the `unexpected_failure` explanation.
+  - `RunError::Refused` from `confirm_and_run` means nothing ran. `run_sync` returns its `Explanation` before it checks `exit_when_done`. A refusal never closes the app.
+  - `Ok(Run)` and `RunError::Failed` are the answers of `runner::run`. For both, `run_sync` can exit.
+  - A blocking task that died (a panic) is not a refusal. `blocking` turns it into `RunError::Failed` with the `unexpected_failure` explanation, so `run_sync` still checks `exit_when_done` for it.
 - **A busy refusal usually keeps the preview.** `confirm_and_run` checks `ActiveRun::is_running` before `confirm`. When a Run is in flight, it returns "C’è già una copia in corso." and leaves the memo as it is. A retry then still has its token.
-  - `runner::run` keeps its own check of the slot as the real guard. It says `RunError::Busy`, and `confirm_and_run` returns that as an outer `Err`, like any refusal.
+  - `runner::run` keeps its own check of the slot as the real guard. It returns `RunError::Refused`, like the early check.
   - In the rare race, another Run takes the slot after the early check. `confirm` has then used up the preview, so the user previews again. `run_sync` never checks `exit_when_done` for a refusal.
 - **The runner no longer repeats these checks.** `runner::run` only runs the engine, reports progress and writes the history. Its caller must hold an `Admitted`. Only `confirm` makes an `Admitted`, and it holds the confirmed sync and the counts of the Preview. `confirm` is the only gate before a Run.
 - **`Admitted` carries the sync.** `runner::run` takes only the `Admitted`. It reads A, B, the mode, the name and the id from it. A Run cannot use folders other than the admitted ones.

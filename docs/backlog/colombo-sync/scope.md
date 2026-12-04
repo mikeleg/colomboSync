@@ -185,3 +185,13 @@ Phase 4: the Svelte side is tidied up with no change of behaviour, except for th
 - **Home**: the sync's name is a button; its `::after` covers the card, so a click anywhere still selects it (the card's own "Controlla e avvia" button stays above). Focusing anything in the card still selects it.
 - **Preview layout**: the wizard marks the content of the preview step `fill`; `App.svelte` alone decides what that means (the window is filled from 901px wide and 760px tall, `--scroll-min` is the least height of the scrolling groups) — `StepPreview` has no wrapper and no `:global`.
 - **`formatSize`** uses `Intl.NumberFormat` for GB too. It differs from the old `toFixed(1)` only at exact ties of the first decimal (1 150 000 000 bytes: "1,2 GB", it was "1,1 GB").
+
+## Decisions 2026-12-04 (PreviewMemo is the only gate)
+This section replaces the parts of "Decisions 2026-11-07 (mirror consent in Rust, one error channel)" that name `begin`, `remember` and `wizard/preview.rs`. The rest of that section stays valid.
+- **PreviewMemo gets deeper.** We did not add a new module. `PreviewMemo::preview` and `PreviewMemo::confirm` are now the only gate between a Preview and a Run.
+- **The dry run enters as a closure.** `shared/` never imports `engine/`, so the wizard gives `preview` the call to `engine::dry_run`. `wizard/preview.rs` keeps only the dry run and its error mapping. `begin` and `remember` are private.
+- **All path-rule and MirrorGuard checks of Preview and Run live in `PreviewMemo`**, in the same order as before. `preview` numbers the Preview, checks the path rules, reads A, applies the empty-A rule of Mirror, runs the dry run without the lock, applies the deleted-count rule of Mirror, and issues the token. `confirm` checks the token, the folders, the mode and the consent. Then it checks the path rules and MirrorGuard again, because A can be unplugged between Preview and Run.
+- **The runner no longer repeats these checks.** `runner::run` only runs the engine, reports progress and writes the history. Its caller must give counts that `confirm` admitted. `confirm` is the only gate before a Run.
+- **`check_step` and `create_folder` keep their own path check.** They are hints for the user in the wizard. They do not admit a Run.
+- Out of scope: `Preview.blocked` stays a string, and the engine interface (`engine/mod.rs`) does not change.
+- No new Italian copy. The messages and the IPC shapes are the same as before.

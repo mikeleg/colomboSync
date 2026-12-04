@@ -51,7 +51,9 @@ pub fn preview_in(
     b: &str,
     mode: SyncMode,
 ) -> Result<(Preview, Option<String>), Explanation> {
-    memo.preview(a, b, mode, || wizard::preview::dry_run(a, b, mode))
+    memo.preview(memo.begin(), a, b, mode, || {
+        wizard::preview::dry_run(a, b, mode)
+    })
 }
 
 /// Only the preview, for the tests that do not confirm a run.

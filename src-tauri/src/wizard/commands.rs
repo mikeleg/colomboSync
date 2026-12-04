@@ -86,9 +86,11 @@ pub async fn preview_sync(
     destination: String,
     mode: SyncMode,
 ) -> Result<PreviewReport, Explanation> {
+    // From here no earlier token can start a run, even if this preview waits for a thread.
+    let ticket = app.state::<PreviewMemo>().begin();
     let (preview, preview_token) = blocking(move || {
         app.state::<PreviewMemo>()
-            .preview(&source, &destination, mode, || {
+            .preview(ticket, &source, &destination, mode, || {
                 preview::dry_run(&source, &destination, mode)
             })
     })

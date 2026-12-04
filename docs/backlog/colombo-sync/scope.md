@@ -185,3 +185,32 @@ Phase 4: the Svelte side is tidied up with no change of behaviour, except for th
 - **Home**: the sync's name is a button; its `::after` covers the card, so a click anywhere still selects it (the card's own "Controlla e avvia" button stays above). Focusing anything in the card still selects it.
 - **Preview layout**: the wizard marks the content of the preview step `fill`; `App.svelte` alone decides what that means (the window is filled from 901px wide and 760px tall, `--scroll-min` is the least height of the scrolling groups) — `StepPreview` has no wrapper and no `:global`.
 - **`formatSize`** uses `Intl.NumberFormat` for GB too. It differs from the old `toFixed(1)` only at exact ties of the first decimal (1 150 000 000 bytes: "1,2 GB", it was "1,1 GB").
+
+## Decisions 2026-12-04 (PreviewMemo is the only gate)
+This section replaces the parts of "Decisions 2026-11-07 (mirror consent in Rust, one error channel)" that name `remember` and `wizard/preview.rs`. The rest of that section stays valid.
+- **PreviewMemo gets deeper.** We did not add a new module. `PreviewMemo::preview` and `PreviewMemo::confirm` are now the only gate between a Preview and a Run.
+- **The dry run enters as a closure.** `shared/` never imports `engine/`, so the wizard gives `preview` the call to `engine::dry_run`. `wizard/preview.rs` keeps only the dry run and its error mapping. `remember` is private.
+- **All path-rule and MirrorGuard checks of Preview and Run live in `PreviewMemo`**, in the same order as before.
+  - `preview` does these steps in order:
+    1. It checks the path rules.
+    2. It reads A.
+    3. It applies the empty-A rule of Mirror.
+    4. It runs the dry run without the lock.
+    5. It applies the deleted-count rule of Mirror.
+    6. It issues the token.
+  - `confirm` checks the token, the folders, the mode and the consent.
+  - Then `confirm` checks the path rules and MirrorGuard again, because A can be unplugged between Preview and Run.
+- **A `Ticket` numbers the Preview when the request arrives.** `preview_sync` calls `PreviewMemo::begin` on the command task, before the blocking thread starts. `begin` also makes every earlier token stale. `preview` takes the `Ticket` by value. Only `begin` makes a `Ticket`. Two requests keep their order, even when the blocking threads run them in the reverse order. Now that `preview` owns the rules, the `Ticket` keeps the numbering at request time.
+- **`confirm` runs on a blocking thread.** It calls `canonicalize` and `read_dir` on A. A disconnected share can block that call for up to a minute.
+- **Confirm and run share one blocking closure.** `runner::confirm_and_run` calls `confirm` and then `runner::run`, back to back. This keeps the gap between the last MirrorGuard check on A and the engine start as short as possible.
+  - `RunError::Refused` from `confirm_and_run` means nothing ran. `run_sync` returns its `Explanation` before it checks `exit_when_done`. A refusal never closes the app.
+  - `Ok(Run)` and `RunError::Failed` are the answers of `runner::run`. For both, `run_sync` can exit.
+  - A blocking task that died (a panic) is not a refusal. `blocking` turns it into `RunError::Failed` with the `unexpected_failure` explanation, so `run_sync` still checks `exit_when_done` for it.
+- **A busy refusal usually keeps the preview.** `confirm_and_run` checks `ActiveRun::is_running` before `confirm`. When a Run is in flight, it returns "C’è già una copia in corso." and leaves the memo as it is. A retry then still has its token.
+  - `runner::run` keeps its own check of the slot as the real guard. It returns `RunError::Refused`, like the early check.
+  - In the rare race, another Run takes the slot after the early check. `confirm` has then used up the preview, so the user previews again. `run_sync` never checks `exit_when_done` for a refusal.
+- **The runner no longer repeats these checks.** `runner::run` only runs the engine, reports progress and writes the history. Its caller must hold an `Admitted`. Only `confirm` makes an `Admitted`, and it holds the confirmed sync and the counts of the Preview. `confirm` is the only gate before a Run.
+- **`Admitted` carries the sync.** `runner::run` takes only the `Admitted`. It reads A, B, the mode, the name and the id from it. A Run cannot use folders other than the admitted ones.
+- **`check_step` and `create_folder` keep their own path check.** They are hints for the user in the wizard. They do not admit a Run.
+- Out of scope: `Preview.blocked` stays a string, and the engine interface (`engine/mod.rs`) does not change.
+- No new Italian copy. The messages and the IPC shapes are the same as before.

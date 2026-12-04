@@ -2,10 +2,9 @@
 //! `error_messages`): numbers, durations, dates, the words of a Run's result, of its progress and
 //! of a preview. The UI shows them as they are; none of it is composed in Svelte.
 
-use super::domain::{Outcome, Run, SyncMode};
+use super::domain::{Counts, Outcome, Run, SyncMode};
 use super::error_messages::Explanation;
 use super::path_rules;
-use crate::engine::preview_parser::Counts;
 use chrono::DateTime;
 use serde::Serialize;
 
@@ -188,7 +187,8 @@ pub struct Place {
 }
 
 pub fn place(path: &str) -> Place {
-    if path_rules::is_unc(path) {
+    let path = path_rules::strip_verbatim(path);
+    if path_rules::is_unc(&path) {
         let server = path[2..].split('\\').next().unwrap_or_default();
         return Place {
             is_network: true,
@@ -210,7 +210,7 @@ pub fn place(path: &str) -> Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::preview_parser::counts;
+    use crate::shared::domain::counts;
     use crate::shared::domain::sample_run;
 
     // The same inputs and outputs as the helpers of src/shared/format.ts had in Svelte.
@@ -471,5 +471,21 @@ mod tests {
         assert_eq!(place("/home/anna/Foto"), (false, "Cartella".into()));
         assert_eq!(place(""), (false, "Cartella".into()));
         assert_eq!(place(r"\Foto"), (false, "Cartella".into()));
+    }
+
+    #[test]
+    fn a_verbatim_path_is_shown_as_its_disk_or_share() {
+        let place = |path| {
+            let p = place(path);
+            (p.is_network, p.label)
+        };
+        assert_eq!(place(r"\\?\D:\Foto"), (false, "Disco D:".into()));
+        assert_eq!(place(r"\\?\UNC\NAS\Backup"), (true, "Rete · NAS".into()));
+        assert_eq!(place(r"\\?\unc\NAS\Backup"), (true, "Rete · NAS".into()));
+    }
+
+    #[test]
+    fn a_volume_verbatim_path_is_a_network_place_as_before() {
+        assert!(place(r"\\?\Volume{1234-abcd}\Backup").is_network);
     }
 }

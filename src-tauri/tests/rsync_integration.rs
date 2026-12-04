@@ -364,12 +364,11 @@ fn mirror_deletes_extra_files_in_destination() {
 }
 
 #[test]
-fn mirror_with_a_missing_or_empty_source_is_blocked_and_never_run() {
+fn mirror_with_a_missing_or_empty_source_is_blocked_in_preview_and_refused_by_confirm() {
     let temp = tempfile::tempdir().unwrap();
     let (a, b) = (temp.path().join("A"), temp.path().join("B"));
     write(&b.join("precious.txt"), "do not delete");
     let missing = temp.path().join("scollegato");
-    let storage = storage_in(temp.path());
     let mirror = SavedSync {
         mode: SyncMode::Mirror,
         ..saved("Copia di A", &a, &b)
@@ -404,17 +403,48 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_and_never_run() {
         Err(Explanation::from(mirror_guard::SOURCE_EMPTY))
     );
 
-    // A that is not there at all is said as such, in Mirror too (and nothing can be started).
+    // A that is not there at all is said as such, in Mirror too.
     let failure =
         preview_in(&memo, path_str(&missing), path_str(&b), SyncMode::Mirror).unwrap_err();
     assert_eq!(
         failure.title,
         format!("Non trovo la cartella A ({}).", path_str(&missing))
     );
+}
 
-    assert!(b.join("precious.txt").exists());
-    assert!(!b.join("keep.txt").exists(), "nothing was copied");
+#[test]
+fn confirm_and_run_runs_the_confirmed_sync_and_refuses_a_run_without_its_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let (a, b) = (temp.path().join("A"), temp.path().join("B"));
+    write(&a.join("uno.txt"), "uno");
+    let storage = storage_in(temp.path());
+    let sync = saved("Copia di A", &a, &b);
+    let memo = PreviewMemo::default();
+    let active = ActiveRun::default();
+    let (_, token) = preview_in(&memo, &sync.source, &sync.destination, sync.mode).unwrap();
+
+    let refused = runner::confirm_and_run(&storage, &memo, &active, None, &sync, true, |_| {});
+    assert_eq!(refused.err(), Some(error_messages::run_without_preview()));
+    assert!(!b.exists(), "a refused run copies nothing");
     assert!(!storage.history_file().exists(), "nothing was recorded");
+
+    let run = runner::confirm_and_run(
+        &storage,
+        &memo,
+        &active,
+        token.as_deref(),
+        &sync,
+        true,
+        |_| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(run.outcome, Outcome::Ok);
+    assert_eq!(
+        (run.source.as_str(), run.destination.as_str()),
+        (path_str(&a), path_str(&b))
+    );
+    assert_eq!(fs::read_to_string(b.join("uno.txt")).unwrap(), "uno");
 }
 
 #[test]

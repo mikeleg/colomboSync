@@ -5,8 +5,6 @@ use crate::engine::{self, Verdict};
 use crate::shared::domain::{Counts, Outcome, Run, SavedSync, SyncMode};
 use crate::shared::error_messages::{self, Explanation};
 use crate::shared::history_store;
-use crate::shared::mirror_guard;
-use crate::shared::path_rules;
 use crate::shared::storage::Storage;
 use chrono::Local;
 use std::fs;
@@ -117,9 +115,10 @@ enum StartError {
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// Real run. Always returns the recorded `Run` (outcome `Ok`, `Error` or `Cancelled`, also when the
-/// engine cannot be started); `Err` only when the history cannot be written. `counts` come from the
-/// preview the user just confirmed and give the total of `on_progress`, which is called at most
-/// every `PROGRESS_EVERY` while the engine writes, and once more when its output ends.
+/// engine cannot be started); `Err` only when the history cannot be written. The caller gives `counts` already admitted by `PreviewMemo::confirm`, which also checked
+/// the path rules and MirrorGuard for this A and B: `run` does not check them again. `counts` give
+/// the total of `on_progress`, which is called at most every `PROGRESS_EVERY` while the engine
+/// writes, and once more when its output ends.
 pub fn run(
     storage: &Storage,
     sync: &SavedSync,
@@ -128,12 +127,6 @@ pub fn run(
     mut on_progress: impl FnMut(&Progress),
 ) -> Result<Run, Explanation> {
     let (source, destination, mode) = (sync.source.as_str(), sync.destination.as_str(), sync.mode);
-    path_rules::check_destination(source, destination)?;
-    if mode == SyncMode::Mirror
-        && let Some(reason) = mirror_guard::problem(Path::new(source), counts)
-    {
-        return Err(reason.into());
-    }
     let started = Local::now();
     let log = storage.log_file(&sync.name, started.naive_local());
     fs::create_dir_all(storage.logs_dir()).map_err(|_| error_messages::cannot_prepare_logs())?;
@@ -217,27 +210,6 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared::domain::sample_sync;
-
-    #[test]
-    fn run_enforces_the_path_rules_itself() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage = Storage::at(temp.path().join("ColomboSync"));
-        for (a, b, message) in path_rules::refused_pairs() {
-            for mode in [SyncMode::Copy, SyncMode::Mirror] {
-                let active = ActiveRun::default();
-                let sync = SavedSync {
-                    source: a.into(),
-                    destination: b.into(),
-                    mode,
-                    ..sample_sync()
-                };
-                let result = run(&storage, &sync, Counts::default(), &active, |_| {});
-                assert_eq!(result.unwrap_err(), Explanation::from(message));
-            }
-        }
-        assert!(!storage.history_file().exists());
-    }
 
     #[test]
     fn exit_request_is_remembered_even_when_no_run_is_active() {

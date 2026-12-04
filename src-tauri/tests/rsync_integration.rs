@@ -90,7 +90,7 @@ fn copy_keeps_extra_files_in_destination() {
     assert_eq!(serde_json::from_str::<Run>(history.trim()).unwrap(), run);
 
     // Nothing is left to do: the second preview is empty.
-    let again = preview(path_str(&a), path_str(&b), SyncMode::Copy).unwrap();
+    let again = common::preview(path_str(&a), path_str(&b), SyncMode::Copy).unwrap();
     assert_eq!(again.counts(), Counts::default());
 }
 

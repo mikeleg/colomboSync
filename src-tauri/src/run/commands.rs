@@ -21,9 +21,16 @@ pub async fn run_sync(
     consent: bool,
 ) -> Result<RunReport, Explanation> {
     let storage = Storage::from_env()?;
-    let counts = app
-        .state::<PreviewMemo>()
-        .confirm(preview_token.as_deref(), &sync, consent)?;
+    // On a blocking thread: `confirm` reads A, and a disconnected share can take a minute to answer.
+    let counts = blocking({
+        let app = app.clone();
+        let sync = sync.clone();
+        move || {
+            app.state::<PreviewMemo>()
+                .confirm(preview_token.as_deref(), &sync, consent)
+        }
+    })
+    .await?;
     let run = blocking({
         let app = app.clone();
         move || {

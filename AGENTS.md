@@ -32,7 +32,8 @@ npm run tauri dev                             # dev
 npm run portable                              # src-tauri\target\release\colombo-sync.exe (~5 min first time)
 npx tauri build --bundles app,dmg | appimage  # macOS / Linux only (CI builds them)
 ```
-The dev machine is Windows: Unix-only code can't compile here. Push a `slice/**` branch and read CI (`docs/agents/github.md`).
+`scripts/check-unix.sh` compiles and tests the Unix code in WSL. One-time setup, in the distro (default `archlinux`, or set `COLOMBO_WSL_DISTRO`), as root: `pacman -S --needed base-devel rustup rsync webkit2gtk-4.1 libappindicator-gtk3 librsvg && rustup default stable && rustup component add clippy rustfmt`. CI on a `slice/**` branch is still the final word for macOS (`docs/agents/github.md`).
+On Windows with a PATH over 8,191 characters, `npm run` fails under cmd.exe. Set `npm_config_script_shell` to Git's `bash.exe`.
 
 ## Architecture
 - **Rust owns all logic, I/O and every user-facing message** (`Explanation {title, advice}`; history stores `Cause`s, not prose): engine args and run, preview parsing, path rules, `syncs.json`, `history.jsonl`, logs in the data dir (`%LOCALAPPDATA%\ColomboSync`, `~/Library/Application Support/ColomboSync`, `$XDG_DATA_HOME` or `~/.local/share/ColomboSync`).
@@ -45,8 +46,8 @@ The dev machine is Windows: Unix-only code can't compile here. Push a `slice/**`
 ## Conventions
 - Test first; commit at every green (`feat(sN): …`); full suite green before handing back.
 - `main` changes only through a pull request, owner included (GitHub ruleset, no bypass): work on a branch, never push `main`.
-- Before every push or PR run locally every check CI runs: `npm run format:check`, `npm test`, `npm run check`, `cargo fmt --check`, clippy, `cargo test`. Line endings are LF everywhere (`.gitattributes`), so the local Prettier check matches the Windows runner. `format:check` rewrites what it can: commit what it changed (`git status` clean) before pushing, or CI's check-only run fails.
-- Every slice branch gets a code review for correctness bugs before merge – it found real data-loss bugs every time (path rules incl. A inside B, links/aliases, normalization, MirrorGuard trusting the UI, overwriting unreadable files, non-atomic writes). Treat folder-safety code as hostile-input code.
+- The pre-push hook in `.githooks/` runs every CI check and the Unix check in WSL. `npm ci` enables it. Never skip it. `format:check` rewrites files: commit what it changed, or the hook fails. Line endings are LF everywhere (`.gitattributes`).
+- Every slice branch gets a code review for correctness bugs before merge – it found real data-loss bugs every time (path rules incl. A inside B, links/aliases, normalization, MirrorGuard trusting the UI, overwriting unreadable files, non-atomic writes). The reviewer also applies the design checklist in `docs/agents/xp.md`. Treat folder-safety code as hostile-input code.
 - fmt + clippy + Prettier clean (Prettier formats `src/` and the HTML/TS/JSON files; `*.md` is ignored). English identifiers, Italian UI strings from the prototype; new copy not in the prototype goes in the slice report and scope.md "Decisions during implementation".
 - Look: colors only as tokens from `src/theme.css`, no inline colors. Mirror/deletion stays red and loud; Specchio (the mode) is violet (`--mirror`).
 - Svelte 5 best practices: `$derived` (not `$effect`) for computed state; `$effect` never forwards data to a parent or writes derivable state; every `{#each}` keyed; `svelte-ignore` only with a comment saying why.

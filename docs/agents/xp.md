@@ -22,6 +22,16 @@ How Extreme Programming practices translate into concrete agent behaviour here.
 - **Manual smoke** on the portable exe for the slice's main flow (macOS/Linux bundles come from CI and can't be opened here: say so).
 - In TS tests write Windows paths with `String.raw`.
 
+## Review checklist (design)
+
+The `/code-review` reviewer applies these rules to every slice branch.
+
+- The order of requests is fixed on the command task, before `spawn_blocking`. A blocking pool can run jobs out of order.
+- A check and the action it protects run in the same blocking call. Otherwise another request can slip between them.
+- A value that proves a check passed (like `Admitted`) holds the exact data that was checked. Only the checking function can build it.
+- A folder-safety test asserts on the contents of B after the refused action, not only on the `Err`. An `Err` after a partial copy still loses data.
+- A busy or "already running" refusal leaves the preview usable. The user must not lose the preview because of a refused request.
+
 ## Definition of done (per slice)
 
 1. Every acceptance criterion covered by at least one automated test, or explicitly listed as "manual only" in the report.

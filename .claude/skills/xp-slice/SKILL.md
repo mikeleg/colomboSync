@@ -38,8 +38,7 @@ Rules while coding:
 
 ## 4. Integrate (local, Windows)
 ```
-cd src-tauri && cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
-npm test && npm run check
+sh .githooks/pre-push    # the pre-push hook: every CI check and the Unix check in WSL
 npm run portable
 ```
 All must pass. Run the slice's main flow by hand on the exe if you can, otherwise say "manual flow not verified".

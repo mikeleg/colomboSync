@@ -187,11 +187,22 @@ Phase 4: the Svelte side is tidied up with no change of behaviour, except for th
 - **`formatSize`** uses `Intl.NumberFormat` for GB too. It differs from the old `toFixed(1)` only at exact ties of the first decimal (1 150 000 000 bytes: "1,2 GB", it was "1,1 GB").
 
 ## Decisions 2026-12-04 (PreviewMemo is the only gate)
-This section replaces the parts of "Decisions 2026-11-07 (mirror consent in Rust, one error channel)" that name `begin`, `remember` and `wizard/preview.rs`. The rest of that section stays valid.
+This section replaces the parts of "Decisions 2026-11-07 (mirror consent in Rust, one error channel)" that name `remember` and `wizard/preview.rs`. The rest of that section stays valid.
 - **PreviewMemo gets deeper.** We did not add a new module. `PreviewMemo::preview` and `PreviewMemo::confirm` are now the only gate between a Preview and a Run.
-- **The dry run enters as a closure.** `shared/` never imports `engine/`, so the wizard gives `preview` the call to `engine::dry_run`. `wizard/preview.rs` keeps only the dry run and its error mapping. `begin` and `remember` are private.
-- **All path-rule and MirrorGuard checks of Preview and Run live in `PreviewMemo`**, in the same order as before. `preview` numbers the Preview, checks the path rules, reads A, applies the empty-A rule of Mirror, runs the dry run without the lock, applies the deleted-count rule of Mirror, and issues the token. `confirm` checks the token, the folders, the mode and the consent. Then it checks the path rules and MirrorGuard again, because A can be unplugged between Preview and Run.
-- **The runner no longer repeats these checks.** `runner::run` only runs the engine, reports progress and writes the history. Its caller must give counts that `confirm` admitted. `confirm` is the only gate before a Run.
+- **The dry run enters as a closure.** `shared/` never imports `engine/`, so the wizard gives `preview` the call to `engine::dry_run`. `wizard/preview.rs` keeps only the dry run and its error mapping. `remember` is private.
+- **All path-rule and MirrorGuard checks of Preview and Run live in `PreviewMemo`**, in the same order as before.
+  - `preview` does these steps in order:
+    1. It checks the path rules.
+    2. It reads A.
+    3. It applies the empty-A rule of Mirror.
+    4. It runs the dry run without the lock.
+    5. It applies the deleted-count rule of Mirror.
+    6. It issues the token.
+  - `confirm` checks the token, the folders, the mode and the consent.
+  - Then `confirm` checks the path rules and MirrorGuard again, because A can be unplugged between Preview and Run.
+- **A `Ticket` numbers the Preview when the request arrives.** `preview_sync` calls `PreviewMemo::begin` on the command task, before the blocking thread starts. `begin` also makes every earlier token stale. `preview` takes the `Ticket` by value. Only `begin` makes a `Ticket`. Two requests keep their order, even when the blocking threads run them in the reverse order. Before this change, `begin` ran on the blocking thread. The newer request could then get no token, and its Run was refused with no visible reason.
+- **`confirm` runs on a blocking thread.** It calls `canonicalize` and `read_dir` on A. A disconnected share can block that call for up to a minute. `run_sync` calls `confirm` in its own `blocking` call, before the run. A refusal returns its own `Explanation`, and nothing runs.
+- **The runner no longer repeats these checks.** `runner::run` only runs the engine, reports progress and writes the history. Its caller must hold an `Admitted`. Only `confirm` makes an `Admitted`, and it holds the counts of the Preview. `confirm` is the only gate before a Run.
 - **`check_step` and `create_folder` keep their own path check.** They are hints for the user in the wizard. They do not admit a Run.
 - Out of scope: `Preview.blocked` stays a string, and the engine interface (`engine/mod.rs`) does not change.
 - No new Italian copy. The messages and the IPC shapes are the same as before.

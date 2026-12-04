@@ -1,6 +1,6 @@
 //! The only gate between a Preview and a Run. `preview` applies the path rules and MirrorGuard
-//! around the dry run the wizard gives it and remembers the result; `confirm` gives a Run its
-//! counts, after the same rules once more.
+//! around the dry run the wizard gives it, and remembers the result. `confirm` checks the same
+//! rules once more and gives the Run an `Admitted` with its counts.
 
 use crate::shared::domain::{Counts, Preview, SavedSync, SyncMode};
 use crate::shared::error_messages::{self, Explanation};
@@ -29,11 +29,13 @@ struct Memo {
 }
 
 /// The last preview asked for, with the token the UI gets for it. A run takes its counts from
-/// here, never from what the UI sends back, and is refused unless it brings the token of that
-/// preview, for the same A, B and mode (and, when it would delete from B, the user's consent).
+/// here, never from what the UI sends back.
 ///
-/// "Last" is the order the previews were asked in, not the order they finish in: a slow preview
-/// of a share that ends after a newer one must not take its place.
+/// A run is refused unless it brings the token of that preview, for the same A, B and mode.
+/// When the run would delete from B, it also needs the consent of the user.
+///
+/// "Last" is the order the previews were asked in, not the order they finish in. A slow preview
+/// of a share can end after a newer one. It must not take the place of the newer one.
 #[derive(Default)]
 pub struct PreviewMemo(Mutex<Memo>);
 

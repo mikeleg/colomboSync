@@ -6,10 +6,12 @@ mod common;
 use colombo_sync_lib::history;
 use colombo_sync_lib::run::runner::{self, ActiveRun};
 use colombo_sync_lib::shared::domain::{Cause, Folder, Outcome, Run, SavedSync, SyncMode};
-use colombo_sync_lib::shared::error_messages;
+use colombo_sync_lib::shared::error_messages::{self, Explanation};
 use colombo_sync_lib::shared::mirror_guard;
 use colombo_sync_lib::shared::preview_memo::PreviewMemo;
-use common::{path_str, preview, preview_in, run_mirror, saved, set_modified, storage_in, write};
+use common::{
+    path_str, preview, preview_and_admit, preview_in, saved, set_modified, storage_in, write,
+};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -32,7 +34,8 @@ fn copy_keeps_extra_files_in_destination() {
     write(&b.join("sub").join("only-in-b-too.txt"), "extra");
     let storage = storage_in(temp.path());
 
-    let preview = preview(path_str(&a), path_str(&b), SyncMode::Copy).unwrap();
+    let sync = saved("Le foto di Anna", &a, &b);
+    let (preview, admitted) = preview_and_admit(&sync);
 
     assert_eq!(preview.new.files, ["new.txt", r"sub\deep.txt"]);
     assert_eq!(preview.updated.files, ["updated.txt"]);
@@ -43,14 +46,7 @@ fn copy_keeps_extra_files_in_destination() {
     );
     assert!(!b.join("new.txt").exists(), "a preview touches nothing");
 
-    let run = runner::run(
-        &storage,
-        &saved("Le foto di Anna", &a, &b),
-        preview.counts(),
-        &ActiveRun::default(),
-        |_| {},
-    )
-    .unwrap();
+    let run = runner::run(&storage, &sync, admitted, &ActiveRun::default(), |_| {}).unwrap();
 
     assert_eq!(run.outcome, Outcome::Ok);
     assert_eq!(run.partial, None, "an Ok run keeps the preview counts");
@@ -87,14 +83,13 @@ fn robocopy_failure_is_recorded_as_error() {
     assert_eq!(failure.title, format!("Non trovo la cartella A ({a})."));
     assert_eq!(failure.advice, "Il disco è collegato?");
 
-    let run = runner::run(
-        &storage,
-        &saved("Copia di non-esiste", &missing, &b),
-        Default::default(),
-        &ActiveRun::default(),
-        |_| {},
-    )
-    .unwrap();
+    // A good preview, then A goes away before the run (an unplugged disk).
+    write(&missing.join("uno.txt"), "uno");
+    let sync = saved("Copia di non-esiste", &missing, &b);
+    let (_, admitted) = preview_and_admit(&sync);
+    fs::remove_dir_all(&missing).unwrap();
+
+    let run = runner::run(&storage, &sync, admitted, &ActiveRun::default(), |_| {}).unwrap();
 
     assert_eq!(run.outcome, Outcome::Error);
     // The real log of this robocopy (any Windows language) is read by error code.
@@ -131,17 +126,16 @@ fn run_reports_progress_with_the_current_file() {
     write(&a.join("è già.txt"), "tre");
     write(&b.join("only-in-b.txt"), "extra");
     let storage = storage_in(temp.path());
-    let counts = preview(path_str(&a), path_str(&b), SyncMode::Copy)
-        .unwrap()
-        .counts();
+    let sync = saved("Copia di A", &a, &b);
+    let (preview, admitted) = preview_and_admit(&sync);
     // The progress is measured against this total: the extra file in B is not in it.
-    assert_eq!(counts.total(), 3, "extras in B are not counted");
+    assert_eq!(preview.counts().total(), 3, "extras in B are not counted");
 
     let mut events = Vec::new();
     let run = runner::run(
         &storage,
-        &saved("Copia di A", &a, &b),
-        counts,
+        &sync,
+        admitted,
         &ActiveRun::default(),
         |progress| events.push(progress.clone()),
     )
@@ -172,20 +166,13 @@ fn cancel_kills_robocopy_and_records_a_cancelled_run() {
         .set_len(3_000_000_000)
         .unwrap();
     let storage = storage_in(temp.path());
-    let counts = preview(path_str(&a), path_str(&b), SyncMode::Copy)
-        .unwrap()
-        .counts();
+    let sync = saved("Copia di A", &a, &b);
+    let (_, admitted) = preview_and_admit(&sync);
     let active = ActiveRun::default();
 
-    let run = runner::run(
-        &storage,
-        &saved("Copia di A", &a, &b),
-        counts,
-        &active,
-        |_| {
-            active.cancel(false);
-        },
-    )
+    let run = runner::run(&storage, &sync, admitted, &active, |_| {
+        active.cancel(false);
+    })
     .unwrap();
 
     assert_eq!(
@@ -217,13 +204,10 @@ fn the_active_run_is_freed_when_the_history_cannot_be_written() {
     fs::create_dir_all(storage.history_file()).unwrap(); // a folder where the file should be
     let active = ActiveRun::default();
 
-    let result = runner::run(
-        &storage,
-        &saved("Copia di A", &a, &b),
-        Default::default(),
-        &active,
-        |_| {},
-    );
+    let sync = saved("Copia di A", &a, &b);
+    let (_, admitted) = preview_and_admit(&sync);
+
+    let result = runner::run(&storage, &sync, admitted, &active, |_| {});
 
     assert!(result.is_err());
     assert!(!active.is_running());
@@ -274,11 +258,15 @@ fn mirror_deletes_extra_files_in_destination() {
     write(&b.join("old-dir").join("inside.txt"), "extra");
     let storage = storage_in(temp.path());
 
-    let preview = preview(path_str(&a), path_str(&b), SyncMode::Mirror).unwrap();
+    let mirror = SavedSync {
+        mode: SyncMode::Mirror,
+        ..saved("Copia di A", &a, &b)
+    };
+    let (preview, admitted) = preview_and_admit(&mirror);
     assert_eq!(preview.deleted.count, 2);
     assert!(preview.blocked.is_none());
 
-    let run = run_mirror(&storage, &a, &b, preview.counts()).unwrap();
+    let run = runner::run(&storage, &mirror, admitted, &ActiveRun::default(), |_| {}).unwrap();
 
     assert_eq!(run.outcome, Outcome::Ok);
     assert_eq!(run.mode, SyncMode::Mirror);
@@ -298,25 +286,42 @@ fn mirror_deletes_extra_files_in_destination() {
 #[test]
 fn mirror_with_a_missing_or_empty_source_is_blocked_and_never_run() {
     let temp = tempfile::tempdir().unwrap();
-    let (empty, b) = (temp.path().join("A"), temp.path().join("B"));
-    fs::create_dir_all(&empty).unwrap();
+    let (a, b) = (temp.path().join("A"), temp.path().join("B"));
     write(&b.join("precious.txt"), "do not delete");
     let missing = temp.path().join("scollegato");
     let storage = storage_in(temp.path());
-
-    let memo = PreviewMemo::default();
-    let mirror_of = |a: &Path| SavedSync {
+    let mirror = SavedSync {
         mode: SyncMode::Mirror,
-        ..saved("Copia di A", a, &b)
+        ..saved("Copia di A", &a, &b)
     };
+    let memo = PreviewMemo::default();
+    let preview_a = || preview_in(&memo, path_str(&a), path_str(&b), SyncMode::Mirror);
 
-    // A that exists and is empty: the guard blocks the mirror, which gets no token.
-    let (preview, token) =
-        preview_in(&memo, path_str(&empty), path_str(&b), SyncMode::Mirror).unwrap();
-    assert_eq!(preview.blocked.as_deref(), Some(mirror_guard::SOURCE_EMPTY));
-    assert!(
-        memo.confirm(token.as_deref(), &mirror_of(&empty), true)
-            .is_err()
+    // A that exists and is empty: the guard blocks the preview, which gets no token.
+    fs::create_dir_all(&a).unwrap();
+    let (blocked, token) = preview_a().unwrap();
+    assert_eq!(blocked.blocked.as_deref(), Some(mirror_guard::SOURCE_EMPTY));
+    assert_eq!(token, None);
+
+    // A that is emptied after a good preview: the guard blocks the run that would confirm it.
+    write(&a.join("keep.txt"), "x");
+    let (good, token) = preview_a().unwrap();
+    assert_eq!(good.blocked, None);
+    assert!(token.is_some());
+    fs::remove_file(a.join("keep.txt")).unwrap();
+    assert_eq!(
+        memo.confirm(token.as_deref(), &mirror, true),
+        Err(Explanation::from(mirror_guard::SOURCE_EMPTY))
+    );
+
+    // A that is unplugged after a good preview: the same.
+    write(&a.join("keep.txt"), "x");
+    let (_, token) = preview_a().unwrap();
+    assert!(token.is_some());
+    fs::remove_dir_all(&a).unwrap();
+    assert_eq!(
+        memo.confirm(token.as_deref(), &mirror, true),
+        Err(Explanation::from(mirror_guard::SOURCE_EMPTY))
     );
 
     // A that is not there at all is said as such, in Mirror too (and nothing can be started).
@@ -326,9 +331,9 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_and_never_run() {
         failure.title,
         format!("Non trovo la cartella A ({}).", path_str(&missing))
     );
-    assert!(memo.confirm(None, &mirror_of(&missing), true).is_err());
 
     assert!(b.join("precious.txt").exists());
+    assert!(!b.join("keep.txt").exists(), "nothing was copied");
     assert!(!storage.history_file().exists(), "nothing was recorded");
 }
 

@@ -22,7 +22,7 @@ pub async fn run_sync(
 ) -> Result<RunReport, Explanation> {
     let storage = Storage::from_env()?;
     // On a blocking thread: `confirm` reads A, and a disconnected share can take a minute to answer.
-    let counts = blocking({
+    let admitted = blocking({
         let app = app.clone();
         let sync = sync.clone();
         move || {
@@ -37,7 +37,7 @@ pub async fn run_sync(
             runner::run(
                 &storage,
                 &sync,
-                counts,
+                admitted,
                 &app.state::<ActiveRun>(),
                 |progress| {
                     let _ = app.emit("run-progress", progress);

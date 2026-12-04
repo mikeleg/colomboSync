@@ -5,6 +5,7 @@ use crate::engine::{self, Verdict};
 use crate::shared::domain::{Counts, Outcome, Run, SavedSync, SyncMode};
 use crate::shared::error_messages::{self, Explanation};
 use crate::shared::history_store;
+use crate::shared::preview_memo::Admitted;
 use crate::shared::storage::Storage;
 use chrono::Local;
 use std::fs;
@@ -114,18 +115,21 @@ enum StartError {
 /// Progress is reported at most this often (the engine can print thousands of lines a second).
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// Real run. Always returns the recorded `Run` (outcome `Ok`, `Error` or `Cancelled`, also when the
-/// engine cannot be started); `Err` only when the history cannot be written. The caller gives `counts` already admitted by `PreviewMemo::confirm`, which also checked
-/// the path rules and MirrorGuard for this A and B: `run` does not check them again. `counts` give
-/// the total of `on_progress`, which is called at most every `PROGRESS_EVERY` while the engine
-/// writes, and once more when its output ends.
+/// Real run. It always returns the recorded `Run`: outcome `Ok`, `Error` or `Cancelled`, also when
+/// the engine cannot be started. It returns `Err` only when the history cannot be written.
+///
+/// The caller must hold an `Admitted` from `PreviewMemo::confirm`. That call checked the token,
+/// the consent, the path rules and MirrorGuard for this A and B. `run` does not check them again.
+/// The counts of `admitted` give the total of `on_progress`. `run` calls it at most every
+/// `PROGRESS_EVERY` while the engine writes, and once more when the engine output ends.
 pub fn run(
     storage: &Storage,
     sync: &SavedSync,
-    counts: Counts,
+    admitted: Admitted,
     active: &ActiveRun,
     mut on_progress: impl FnMut(&Progress),
 ) -> Result<Run, Explanation> {
+    let counts = admitted.counts();
     let (source, destination, mode) = (sync.source.as_str(), sync.destination.as_str(), sync.mode);
     let started = Local::now();
     let log = storage.log_file(&sync.name, started.naive_local());

@@ -42,6 +42,19 @@ pub struct PreviewMemo(Mutex<Memo>);
 #[derive(Debug)]
 pub struct Ticket(u64);
 
+/// The proof that `PreviewMemo::confirm` admitted a run. Only `confirm` makes it, and one proof
+/// starts one run: `runner::run` takes it by value. It holds the counts the run reports.
+#[derive(Debug, PartialEq)]
+pub struct Admitted {
+    counts: Counts,
+}
+
+impl Admitted {
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+}
+
 impl PreviewMemo {
     /// A preview is requested: it is now the only one that can confirm a run, so any earlier
     /// token goes stale at once, whether this preview ends well, blocked or in an error. Call it
@@ -93,9 +106,9 @@ impl PreviewMemo {
         Ok((preview, token))
     }
 
-    /// Keeps the finished `preview` (number `started`, from its `Ticket`) as the one a run can confirm
-    /// and returns its token. `None`: a blocked preview confirms nothing, and one that a newer
-    /// preview has overtaken is ignored (it changes nothing).
+    /// Keeps the finished `preview` (number `started`, from its `Ticket`) as the one a run can
+    /// confirm, and returns its token. A blocked preview confirms nothing, so it gets `None`.
+    /// A preview that a newer one has overtaken also gets `None` and changes nothing.
     fn remember(
         &self,
         started: u64,
@@ -122,16 +135,17 @@ impl PreviewMemo {
         Some(token)
     }
 
-    /// Counts of the preview this run confirms; each preview confirms one run, also when the run
-    /// is then refused for what it asks (another sync, no consent) or because the folders no
-    /// longer pass the path rules and MirrorGuard (A may have been unplugged since the preview).
-    /// A token that is not the last preview's changes nothing.
+    /// Admits the run of `sync` as the confirmation of the preview that owns `token`.
+    /// Each preview confirms one run. A refused run uses its preview up too, whatever the reason:
+    /// another sync, no consent, or folders that no longer pass the path rules and MirrorGuard.
+    /// A may have been unplugged since the preview. A token that is not the last preview's
+    /// changes nothing.
     pub fn confirm(
         &self,
         token: Option<&str>,
         sync: &SavedSync,
         consent: bool,
-    ) -> Result<Counts, Explanation> {
+    ) -> Result<Admitted, Explanation> {
         let token = token
             .filter(|token| !token.is_empty())
             .ok_or_else(error_messages::run_without_preview)?;
@@ -156,7 +170,9 @@ impl PreviewMemo {
         {
             return Err(reason.into());
         }
-        Ok(remembered.counts)
+        Ok(Admitted {
+            counts: remembered.counts,
+        })
     }
 
     fn memo(&self) -> MutexGuard<'_, Memo> {
@@ -222,6 +238,11 @@ mod tests {
             deleted: group(deleted),
             ..Preview::default()
         }
+    }
+
+    /// What `confirm` gives a run that the memo admits with these counts.
+    fn admitted(counts: Counts) -> Result<Admitted, Explanation> {
+        Ok(Admitted { counts })
     }
 
     /// A dry run that must not start.
@@ -294,7 +315,7 @@ mod tests {
 
         assert_eq!(
             memo.confirm(Some(&token), &mirror, true),
-            Ok(counts(6, 0, 5))
+            admitted(counts(6, 0, 5))
         );
         assert_eq!(
             memo.confirm(Some(&token), &mirror, true),
@@ -305,7 +326,7 @@ mod tests {
         let (folders, memo, token) = memo_with(SyncMode::Copy, preview_of(2, 1, 0));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Copy), false),
-            Ok(counts(2, 1, 0)),
+            admitted(counts(2, 1, 0)),
             "copy needs no consent"
         );
     }
@@ -369,7 +390,7 @@ mod tests {
             );
             assert_eq!(
                 memo.confirm(Some(&new), &folders.sync(mode), true),
-                Ok(counts(1, 0, 0)),
+                admitted(counts(1, 0, 0)),
                 "the newer preview is still good"
             );
         }
@@ -443,7 +464,7 @@ mod tests {
             assert_eq!(late, None);
             assert_eq!(
                 memo.confirm(newer_token.as_deref(), &folders.sync(mode), true),
-                Ok(counts(1, 0, 0)),
+                admitted(counts(1, 0, 0)),
                 "the newer preview keeps its token"
             );
         }
@@ -472,7 +493,7 @@ mod tests {
             assert_eq!(older, None, "the first request is the older preview");
             assert_eq!(
                 memo.confirm(newer.as_deref(), &folders.sync(mode), true),
-                Ok(counts(1, 0, 0)),
+                admitted(counts(1, 0, 0)),
                 "the second request keeps its token"
             );
         }
@@ -627,13 +648,13 @@ mod tests {
         let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 0, 1));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Mirror), true),
-            Ok(counts(2, 0, 1))
+            admitted(counts(2, 0, 1))
         );
 
         let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 1, 0));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Mirror), false),
-            Ok(counts(2, 1, 0)),
+            admitted(counts(2, 1, 0)),
             "nothing to delete: nothing to consent to"
         );
     }
@@ -669,7 +690,7 @@ mod tests {
 
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Copy), false),
-            Ok(counts(1, 0, 0))
+            admitted(counts(1, 0, 0))
         );
     }
 

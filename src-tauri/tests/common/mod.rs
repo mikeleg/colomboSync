@@ -1,9 +1,8 @@
 //! What the integration tests of both engines have in common.
 
-use colombo_sync_lib::run::runner::{self, ActiveRun};
-use colombo_sync_lib::shared::domain::{Counts, Preview, Run, SavedSync, SyncMode};
+use colombo_sync_lib::shared::domain::{Preview, SavedSync, SyncMode};
 use colombo_sync_lib::shared::error_messages::Explanation;
-use colombo_sync_lib::shared::preview_memo::PreviewMemo;
+use colombo_sync_lib::shared::preview_memo::{Admitted, PreviewMemo};
 use colombo_sync_lib::shared::storage::Storage;
 use colombo_sync_lib::wizard;
 use std::fs;
@@ -61,20 +60,11 @@ pub fn preview(a: &str, b: &str, mode: SyncMode) -> Result<Preview, Explanation>
     preview_in(&PreviewMemo::default(), a, b, mode).map(|(preview, _)| preview)
 }
 
-pub fn run_mirror(
-    storage: &Storage,
-    a: &Path,
-    b: &Path,
-    counts: Counts,
-) -> Result<Run, Explanation> {
-    runner::run(
-        storage,
-        &SavedSync {
-            mode: SyncMode::Mirror,
-            ..saved("Copia di A", a, b)
-        },
-        counts,
-        &ActiveRun::default(),
-        |_| {},
-    )
+/// What a run needs before it starts: a real preview of `sync`, then the confirmation of the
+/// user's click, with the consent a mirror asks for. The only way to an `Admitted`.
+pub fn preview_and_admit(sync: &SavedSync) -> (Preview, Admitted) {
+    let memo = PreviewMemo::default();
+    let (preview, token) = preview_in(&memo, &sync.source, &sync.destination, sync.mode).unwrap();
+    let admitted = memo.confirm(token.as_deref(), sync, true).unwrap();
+    (preview, admitted)
 }

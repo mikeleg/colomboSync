@@ -1,7 +1,7 @@
 //! Thin `#[tauri::command]` wrappers for a Run: the engine runs on a blocking thread so the UI
 //! never freezes.
 
-use super::runner::{self, ActiveRun};
+use super::runner::{self, ActiveRun, RunError};
 use crate::shared::blocking::blocking;
 use crate::shared::domain::{RunReport, SavedSync};
 use crate::shared::error_messages::Explanation;
@@ -21,17 +21,19 @@ pub async fn run_sync(
     consent: bool,
 ) -> Result<RunReport, Explanation> {
     let storage = Storage::from_env()?;
-    let counts = app
-        .state::<PreviewMemo>()
-        .confirm(preview_token.as_deref(), &sync, consent)?;
-    let run = blocking({
+    // One blocking thread for the confirmation and the run, back to back. `confirm` reads A, and
+    // the engine starts right after, with no thread switch between them. A disconnected share
+    // can take a minute to answer.
+    let ran = blocking({
         let app = app.clone();
         move || {
-            runner::run(
+            runner::confirm_and_run(
                 &storage,
-                &sync,
-                counts,
+                &app.state::<PreviewMemo>(),
                 &app.state::<ActiveRun>(),
+                preview_token.as_deref(),
+                &sync,
+                consent,
                 |progress| {
                     let _ = app.emit("run-progress", progress);
                 },
@@ -39,7 +41,14 @@ pub async fn run_sync(
         }
     })
     .await;
-    // The user confirmed closing the window during the run: the history line is already written.
+    // A refusal means nothing ran, so it returns before the exit check. A task that died, or a
+    // Run that ended in any way, still goes through the check.
+    let run = match ran {
+        Err(RunError::Refused(refusal)) => return Err(refusal),
+        Err(RunError::Failed(failure)) => Err(failure),
+        Ok(run) => Ok(run),
+    };
+    // The user confirmed closing the window during the run, so the app exits now.
     if app.state::<ActiveRun>().exit_when_done() {
         app.exit(0);
     }

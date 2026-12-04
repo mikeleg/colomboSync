@@ -5,8 +5,7 @@ use crate::engine::{self, Verdict};
 use crate::shared::domain::{Counts, Outcome, Run, SavedSync, SyncMode};
 use crate::shared::error_messages::{self, Explanation};
 use crate::shared::history_store;
-use crate::shared::mirror_guard;
-use crate::shared::path_rules;
+use crate::shared::preview_memo::{Admitted, PreviewMemo};
 use crate::shared::storage::Storage;
 use chrono::Local;
 use std::fs;
@@ -113,34 +112,75 @@ enum StartError {
     Failed(io::Error),
 }
 
+/// Why a Run returned no `Run`.
+#[derive(Debug, PartialEq)]
+pub enum RunError {
+    /// The Run was refused: another Run is in flight, or `PreviewMemo::confirm` said no. The
+    /// engine did not start and nothing was recorded. A caller that acts after a Run, such as
+    /// closing the app, does not act on it.
+    Refused(Explanation),
+    /// The Run could not be prepared, followed or recorded.
+    Failed(Explanation),
+}
+
+impl From<Explanation> for RunError {
+    fn from(explanation: Explanation) -> Self {
+        Self::Failed(explanation)
+    }
+}
+
 /// Progress is reported at most this often (the engine can print thousands of lines a second).
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// Real run. Always returns the recorded `Run` (outcome `Ok`, `Error` or `Cancelled`, also when the
-/// engine cannot be started); `Err` only when the history cannot be written. `counts` come from the
-/// preview the user just confirmed and give the total of `on_progress`, which is called at most
-/// every `PROGRESS_EVERY` while the engine writes, and once more when its output ends.
+/// Confirms the preview of `sync` and starts its Run, back to back. A Run in flight is refused
+/// before `confirm`, so the preview stays valid for a retry. Another Run can still take the slot
+/// after that check. `run` then refuses too, and `confirm` has already used up the preview.
+pub fn confirm_and_run(
+    storage: &Storage,
+    memo: &PreviewMemo,
+    active: &ActiveRun,
+    token: Option<&str>,
+    sync: &SavedSync,
+    consent: bool,
+    on_progress: impl FnMut(&Progress),
+) -> Result<Run, RunError> {
+    if active.is_running() {
+        return Err(RunError::Refused(error_messages::run_already_in_progress()));
+    }
+    let admitted = memo
+        .confirm(token, sync, consent)
+        .map_err(RunError::Refused)?;
+    run(storage, admitted, active, on_progress)
+}
+
+/// Real run. `Ok(Run)` means the history line is written. Its outcome is `Ok`, `Error` or
+/// `Cancelled`, also when the engine cannot be started.
+///
+/// It returns `Err(RunError::Refused)` when another Run holds the slot. In that case nothing
+/// started. It returns `Err(RunError::Failed)` when the logs folder cannot be made, when the
+/// engine cannot be followed, or when the history cannot be written.
+///
+/// The caller must hold an `Admitted` from `PreviewMemo::confirm`. That call checked the token,
+/// the consent, the path rules and MirrorGuard for the sync it holds. `run` takes A, B, the mode,
+/// the name and the id from `admitted`, and does not check them again.
+/// The counts of `admitted` give the total of `on_progress`. `run` calls it at most every
+/// `PROGRESS_EVERY` while the engine writes, and once more when the engine output ends.
 pub fn run(
     storage: &Storage,
-    sync: &SavedSync,
-    counts: Counts,
+    admitted: Admitted,
     active: &ActiveRun,
     mut on_progress: impl FnMut(&Progress),
-) -> Result<Run, Explanation> {
+) -> Result<Run, RunError> {
+    let counts = admitted.counts();
+    let sync = admitted.sync();
     let (source, destination, mode) = (sync.source.as_str(), sync.destination.as_str(), sync.mode);
-    path_rules::check_destination(source, destination)?;
-    if mode == SyncMode::Mirror
-        && let Some(reason) = mirror_guard::problem(Path::new(source), counts)
-    {
-        return Err(reason.into());
-    }
     let started = Local::now();
     let log = storage.log_file(&sync.name, started.naive_local());
     fs::create_dir_all(storage.logs_dir()).map_err(|_| error_messages::cannot_prepare_logs())?;
 
     let clock = Instant::now();
     // Every way a Run can end is made and written to the history here.
-    let save = |verdict: Verdict| -> Result<Run, Explanation> {
+    let save = |verdict: Verdict| -> Result<Run, RunError> {
         let (outcome, counts, partial, cause) = match verdict {
             Verdict::Ok => (Outcome::Ok, counts, None, None),
             Verdict::Cancelled { partial } => {
@@ -172,7 +212,9 @@ pub fn run(
     };
     let mut stdout = match active.start(mode, source, destination, &log) {
         Ok(stdout) => stdout,
-        Err(StartError::Busy) => return Err(error_messages::run_already_in_progress()),
+        Err(StartError::Busy) => {
+            return Err(RunError::Refused(error_messages::run_already_in_progress()));
+        }
         // The engine could not even start: a failed Run like any other, in the history.
         Err(StartError::Failed(error)) => {
             return save(Verdict::Error {
@@ -217,26 +259,99 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared::domain::sample_sync;
+    use crate::shared::domain::{Preview, sample_sync};
+    use std::process::{Command, Stdio};
+
+    /// A process that outlives the test, in the slot of `active`: a Run is in flight until the
+    /// returned guard drops and kills it.
+    fn run_in_flight(active: &ActiveRun) -> SlotGuard<'_> {
+        #[cfg(windows)]
+        let mut idle = Command::new("ping");
+        #[cfg(windows)]
+        idle.args(["-n", "60", "127.0.0.1"]);
+        #[cfg(unix)]
+        let mut idle = Command::new("sleep");
+        #[cfg(unix)]
+        idle.arg("60");
+        let child = idle.stdout(Stdio::null()).spawn().unwrap();
+        *active.slot() = Some(child);
+        SlotGuard(active)
+    }
+
+    /// Real folders, a memo holding a good preview of them, and the token of that preview.
+    fn previewed() -> (tempfile::TempDir, Storage, PreviewMemo, SavedSync, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let (a, b) = (temp.path().join("A"), temp.path().join("B"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("uno.txt"), "uno").unwrap();
+        let sync = SavedSync {
+            source: a.to_str().unwrap().into(),
+            destination: b.to_str().unwrap().into(),
+            ..sample_sync()
+        };
+        let memo = PreviewMemo::default();
+        let (_, token) = memo
+            .preview(
+                memo.begin(),
+                &sync.source,
+                &sync.destination,
+                sync.mode,
+                || Ok(Preview::default()),
+            )
+            .unwrap();
+        let storage = Storage::at(temp.path().join("ColomboSync"));
+        (temp, storage, memo, sync, token.unwrap())
+    }
 
     #[test]
-    fn run_enforces_the_path_rules_itself() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage = Storage::at(temp.path().join("ColomboSync"));
-        for (a, b, message) in path_rules::refused_pairs() {
-            for mode in [SyncMode::Copy, SyncMode::Mirror] {
-                let active = ActiveRun::default();
-                let sync = SavedSync {
-                    source: a.into(),
-                    destination: b.into(),
-                    mode,
-                    ..sample_sync()
-                };
-                let result = run(&storage, &sync, Counts::default(), &active, |_| {});
-                assert_eq!(result.unwrap_err(), Explanation::from(message));
-            }
-        }
-        assert!(!storage.history_file().exists());
+    fn a_run_refused_because_another_is_in_flight_keeps_its_preview() {
+        let (_temp, storage, memo, sync, token) = previewed();
+        let active = ActiveRun::default();
+        let in_flight = run_in_flight(&active);
+
+        let result = confirm_and_run(&storage, &memo, &active, Some(&token), &sync, false, |_| {});
+
+        assert_eq!(
+            result.err(),
+            Some(RunError::Refused(error_messages::run_already_in_progress()))
+        );
+        drop(in_flight);
+        assert!(
+            memo.confirm(Some(&token), &sync, false).is_ok(),
+            "the token still confirms once the slot is free"
+        );
+    }
+
+    #[test]
+    fn a_run_that_finds_the_slot_taken_is_refused_and_records_nothing() {
+        let (_temp, storage, memo, sync, token) = previewed();
+        let admitted = memo.confirm(Some(&token), &sync, false).unwrap();
+        let active = ActiveRun::default();
+        let _in_flight = run_in_flight(&active);
+
+        let result = run(&storage, admitted, &active, |_| {});
+
+        assert_eq!(
+            result.err(),
+            Some(RunError::Refused(error_messages::run_already_in_progress()))
+        );
+        assert!(!storage.history_file().exists(), "nothing was recorded");
+    }
+
+    #[test]
+    fn a_run_that_confirm_refuses_is_refused_before_anything_starts() {
+        let (_temp, storage, memo, sync, _) = previewed();
+        let active = ActiveRun::default();
+
+        let result = confirm_and_run(&storage, &memo, &active, None, &sync, false, |_| {});
+
+        assert_eq!(
+            result.err(),
+            Some(RunError::Refused(error_messages::run_without_preview()))
+        );
+        assert!(!active.is_running());
+        assert!(!storage.history_file().exists(), "nothing was recorded");
     }
 
     #[test]

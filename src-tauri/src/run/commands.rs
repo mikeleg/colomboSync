@@ -21,14 +21,15 @@ pub async fn run_sync(
     consent: bool,
 ) -> Result<RunReport, Explanation> {
     let storage = Storage::from_env()?;
-    // One blocking thread for the confirmation and the run, back to back: `confirm` reads A, and
-    // the engine starts right after, with no thread switch between them. A disconnected share can
-    // take a minute to answer.
-    // The `?` returns a refusal before the check below: nothing ran, so no exit.
-    let run = blocking({
+    // One blocking thread for the confirmation and the run, back to back. `confirm` reads A, and
+    // the engine starts right after, with no thread switch between them. A disconnected share
+    // can take a minute to answer.
+    let ran = blocking({
         let app = app.clone();
+        // `blocking` merges its own `Err` (the task died) with the closure's. The closure returns
+        // `Ok`, so only a died task comes out of `blocking` as `Err`.
         move || {
-            runner::confirm_and_run(
+            Ok(runner::confirm_and_run(
                 &storage,
                 &app.state::<PreviewMemo>(),
                 &app.state::<ActiveRun>(),
@@ -38,11 +39,18 @@ pub async fn run_sync(
                 |progress| {
                     let _ = app.emit("run-progress", progress);
                 },
-            )
+            ))
         }
     })
-    .await?;
-    // The user confirmed closing the window during the run: the history line is already written.
+    .await;
+    // A refusal means nothing ran, so it returns before the exit check. A task that died, or a
+    // Run that ended in any way, still goes through the check.
+    let run = match ran {
+        Ok(Err(refusal)) => return Err(refusal),
+        Ok(Ok(run)) => run,
+        Err(died) => Err(died),
+    };
+    // The user confirmed closing the window during the run, so the app exits now.
     if app.state::<ActiveRun>().exit_when_done() {
         app.exit(0);
     }

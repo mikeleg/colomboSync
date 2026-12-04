@@ -290,7 +290,13 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_in_preview_and_refused_by_co
         ..saved("Copia di A", &a, &b)
     };
     let memo = PreviewMemo::default();
+    let storage = storage_in(temp.path());
+    let active = ActiveRun::default();
     let preview_a = || preview_in(&memo, path_str(&a), path_str(&b), SyncMode::Mirror);
+    // The run that the user confirms. If the guard let it through, the engine would empty B.
+    let confirm_run = |token: Option<&str>| {
+        runner::confirm_and_run(&storage, &memo, &active, token, &mirror, true, |_| {}).err()
+    };
 
     // A that exists and is empty: the guard blocks the preview, which gets no token.
     fs::create_dir_all(&a).unwrap();
@@ -305,9 +311,11 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_in_preview_and_refused_by_co
     assert!(token.is_some());
     fs::remove_file(a.join("keep.txt")).unwrap();
     assert_eq!(
-        memo.confirm(token.as_deref(), &mirror, true),
-        Err(Explanation::from(mirror_guard::SOURCE_EMPTY))
+        confirm_run(token.as_deref()),
+        Some(Explanation::from(mirror_guard::SOURCE_EMPTY))
     );
+    assert!(b.join("precious.txt").exists());
+    assert!(!storage.history_file().exists(), "nothing was recorded");
 
     // A that is unplugged after a good preview: the same.
     write(&a.join("keep.txt"), "x");
@@ -315,9 +323,11 @@ fn mirror_with_a_missing_or_empty_source_is_blocked_in_preview_and_refused_by_co
     assert!(token.is_some());
     fs::remove_dir_all(&a).unwrap();
     assert_eq!(
-        memo.confirm(token.as_deref(), &mirror, true),
-        Err(Explanation::from(mirror_guard::SOURCE_EMPTY))
+        confirm_run(token.as_deref()),
+        Some(Explanation::from(mirror_guard::SOURCE_EMPTY))
     );
+    assert!(b.join("precious.txt").exists());
+    assert!(!storage.history_file().exists(), "nothing was recorded");
 
     // A that is not there at all is said as such, in Mirror too.
     let failure =

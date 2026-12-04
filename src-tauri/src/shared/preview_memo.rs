@@ -90,7 +90,6 @@ impl PreviewMemo {
         mode: SyncMode,
         dry_run: impl FnOnce() -> Result<Preview, Explanation>,
     ) -> Result<(Preview, Option<String>), Explanation> {
-        let started = ticket.0;
         path_rules::check_destination(source, destination)?;
         // A that cannot be read says why (unplugged disk, share down, no permission): that is not
         // the same as an A with nothing in it, and the engine would only fail on it.
@@ -111,7 +110,7 @@ impl PreviewMemo {
         if mode == SyncMode::Mirror {
             preview.blocked = mirror_guard::counts_problem(preview.counts()).map(str::to_string);
         }
-        let token = self.remember(started, source, destination, mode, &preview);
+        let token = self.remember(ticket.0, source, destination, mode, &preview);
         Ok((preview, token))
     }
 
@@ -194,8 +193,6 @@ impl PreviewMemo {
 mod tests {
     use super::*;
     use crate::shared::domain::{FileGroup, counts, sample_sync};
-    use crate::shared::{mirror_guard, path_rules};
-    use std::fs;
 
     /// Real folders: `preview` asks the disk whether A can be read and has anything in it.
     struct Folders {
@@ -228,10 +225,6 @@ mod tests {
                 ..sample_sync()
             }
         }
-
-        fn other(&self, folder: &str) -> String {
-            format!("{folder}-altro")
-        }
     }
 
     fn group(count: usize) -> FileGroup {
@@ -248,11 +241,6 @@ mod tests {
             deleted: group(deleted),
             ..Preview::default()
         }
-    }
-
-    /// What `confirm` gives a run that the memo admits for `sync` with these counts.
-    fn admitted(sync: SavedSync, counts: Counts) -> Result<Admitted, Explanation> {
-        Ok(Admitted { sync, counts })
     }
 
     /// A dry run that must not start.
@@ -274,14 +262,16 @@ mod tests {
         memo.preview(memo.begin(), &folders.a, &folders.b, mode, || Ok(preview))
     }
 
+    /// The token of a preview that `preview_in` made, which must be a good one.
+    fn token_of(result: Result<(Preview, Option<String>), Explanation>) -> String {
+        result.unwrap().1.unwrap()
+    }
+
     /// A memo holding a preview of A to B in `mode`, and the token of that preview.
     fn memo_with(mode: SyncMode, preview: Preview) -> (Folders, PreviewMemo, String) {
         let folders = folders();
         let memo = PreviewMemo::default();
-        let token = preview_in(&memo, &folders, mode, preview)
-            .unwrap()
-            .1
-            .unwrap();
+        let token = token_of(preview_in(&memo, &folders, mode, preview));
         (folders, memo, token)
     }
 
@@ -325,7 +315,10 @@ mod tests {
 
         assert_eq!(
             memo.confirm(Some(&token), &mirror, true),
-            admitted(mirror.clone(), counts(6, 0, 5))
+            Ok(Admitted {
+                sync: mirror.clone(),
+                counts: counts(6, 0, 5)
+            })
         );
         assert_eq!(
             memo.confirm(Some(&token), &mirror, true),
@@ -337,7 +330,10 @@ mod tests {
         let copy = folders.sync(SyncMode::Copy);
         assert_eq!(
             memo.confirm(Some(&token), &copy, false),
-            admitted(copy.clone(), counts(2, 1, 0)),
+            Ok(Admitted {
+                sync: copy.clone(),
+                counts: counts(2, 1, 0)
+            }),
             "copy needs no consent"
         );
     }
@@ -389,7 +385,7 @@ mod tests {
         }
         let empty = PreviewMemo::default();
         assert_eq!(
-            empty.confirm(Some("1-0"), &folders().sync(SyncMode::Copy), true),
+            empty.confirm(Some("1-0"), &sample_sync(), true),
             Err(error_messages::run_with_stale_preview()),
             "before any preview"
         );
@@ -400,14 +396,8 @@ mod tests {
         for mode in [SyncMode::Copy, SyncMode::Mirror] {
             let folders = folders();
             let memo = PreviewMemo::default();
-            let old = preview_in(&memo, &folders, mode, preview_of(9, 9, 0))
-                .unwrap()
-                .1
-                .unwrap();
-            let new = preview_in(&memo, &folders, mode, preview_of(1, 0, 0))
-                .unwrap()
-                .1
-                .unwrap();
+            let old = token_of(preview_in(&memo, &folders, mode, preview_of(9, 9, 0)));
+            let new = token_of(preview_in(&memo, &folders, mode, preview_of(1, 0, 0)));
             assert_ne!(old, new);
 
             assert_eq!(
@@ -416,7 +406,10 @@ mod tests {
             );
             assert_eq!(
                 memo.confirm(Some(&new), &folders.sync(mode), true),
-                admitted(folders.sync(mode), counts(1, 0, 0)),
+                Ok(Admitted {
+                    sync: folders.sync(mode),
+                    counts: counts(1, 0, 0)
+                }),
                 "the newer preview is still good"
             );
         }
@@ -490,7 +483,10 @@ mod tests {
             assert_eq!(late, None);
             assert_eq!(
                 memo.confirm(newer_token.as_deref(), &folders.sync(mode), true),
-                admitted(folders.sync(mode), counts(1, 0, 0)),
+                Ok(Admitted {
+                    sync: folders.sync(mode),
+                    counts: counts(1, 0, 0)
+                }),
                 "the newer preview keeps its token"
             );
         }
@@ -519,7 +515,10 @@ mod tests {
             assert_eq!(older, None, "the first request is the older preview");
             assert_eq!(
                 memo.confirm(newer.as_deref(), &folders.sync(mode), true),
-                admitted(folders.sync(mode), counts(1, 0, 0)),
+                Ok(Admitted {
+                    sync: folders.sync(mode),
+                    counts: counts(1, 0, 0)
+                }),
                 "the second request keeps its token"
             );
         }
@@ -619,27 +618,27 @@ mod tests {
     #[test]
     fn a_run_of_other_folders_or_another_mode_than_its_preview_is_refused_and_uses_it_up() {
         for mode in [SyncMode::Copy, SyncMode::Mirror] {
-            let other = if mode == SyncMode::Copy {
-                SyncMode::Mirror
-            } else {
-                SyncMode::Copy
-            };
-            for case in 0..3 {
+            // What the UI asks for, instead of the previewed A, B or mode.
+            let others: [fn(&Folders, SyncMode) -> SavedSync; 3] = [
+                |folders, mode| SavedSync {
+                    source: format!("{}-altro", folders.a),
+                    ..folders.sync(mode)
+                },
+                |folders, mode| SavedSync {
+                    destination: format!("{}-altro", folders.b),
+                    ..folders.sync(mode)
+                },
+                |folders, mode| SavedSync {
+                    mode: match mode {
+                        SyncMode::Copy => SyncMode::Mirror,
+                        SyncMode::Mirror => SyncMode::Copy,
+                    },
+                    ..folders.sync(mode)
+                },
+            ];
+            for other in others {
                 let (folders, memo, token) = memo_with(mode, preview_of(1, 0, 0));
-                let asked = match case {
-                    0 => SavedSync {
-                        source: folders.other(&folders.a),
-                        ..folders.sync(mode)
-                    },
-                    1 => SavedSync {
-                        destination: folders.other(&folders.b),
-                        ..folders.sync(mode)
-                    },
-                    _ => SavedSync {
-                        mode: other,
-                        ..folders.sync(mode)
-                    },
-                };
+                let asked = other(&folders, mode);
                 assert_eq!(
                     memo.confirm(Some(&token), &asked, true),
                     Err(error_messages::run_with_other_preview()),
@@ -674,13 +673,19 @@ mod tests {
         let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 0, 1));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Mirror), true),
-            admitted(folders.sync(SyncMode::Mirror), counts(2, 0, 1))
+            Ok(Admitted {
+                sync: folders.sync(SyncMode::Mirror),
+                counts: counts(2, 0, 1)
+            })
         );
 
         let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 1, 0));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Mirror), false),
-            admitted(folders.sync(SyncMode::Mirror), counts(2, 1, 0)),
+            Ok(Admitted {
+                sync: folders.sync(SyncMode::Mirror),
+                counts: counts(2, 1, 0)
+            }),
             "nothing to delete: nothing to consent to"
         );
     }
@@ -689,7 +694,7 @@ mod tests {
     fn a_copy_run_without_a_matching_preview_is_refused() {
         let memo = PreviewMemo::default();
         assert_eq!(
-            memo.confirm(None, &folders().sync(SyncMode::Copy), true),
+            memo.confirm(None, &sample_sync(), true),
             Err(error_messages::run_without_preview())
         );
     }
@@ -716,7 +721,10 @@ mod tests {
 
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Copy), false),
-            admitted(folders.sync(SyncMode::Copy), counts(1, 0, 0))
+            Ok(Admitted {
+                sync: folders.sync(SyncMode::Copy),
+                counts: counts(1, 0, 0)
+            })
         );
     }
 

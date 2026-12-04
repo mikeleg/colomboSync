@@ -64,7 +64,7 @@ fn copy_keeps_extra_files_in_destination() {
     assert!(!b.join("new.txt").exists(), "a preview touches nothing");
     assert_eq!(fs::read_to_string(b.join("updated.txt")).unwrap(), "old");
 
-    let run = runner::run(&storage, &sync, admitted, &ActiveRun::default(), |_| {}).unwrap();
+    let run = runner::run(&storage, admitted, &ActiveRun::default(), |_| {}).unwrap();
 
     assert_eq!(run.outcome, Outcome::Ok);
     assert_eq!(run.partial, None, "an Ok run keeps the preview counts");
@@ -108,7 +108,7 @@ fn a_destination_that_does_not_exist_yet_previews_everything_as_new_and_stays_un
     let storage = storage_in(temp.path());
     let sync = saved("Copia di A", &a, &b);
     let (_, admitted) = preview_and_admit(&sync);
-    let run = runner::run(&storage, &sync, admitted, &ActiveRun::default(), |_| {}).unwrap();
+    let run = runner::run(&storage, admitted, &ActiveRun::default(), |_| {}).unwrap();
     assert_eq!(run.outcome, Outcome::Ok);
     assert_eq!(
         fs::read_to_string(b.join("sub").join("due.txt")).unwrap(),
@@ -138,7 +138,7 @@ fn a_destination_whose_parent_is_missing_is_reported_and_never_created() {
     let (_, admitted) = preview_and_admit(&sync);
     fs::remove_dir(temp.path().join("Backup")).unwrap();
 
-    let run = runner::run(&storage, &sync, admitted, &ActiveRun::default(), |_| {}).unwrap();
+    let run = runner::run(&storage, admitted, &ActiveRun::default(), |_| {}).unwrap();
     assert_eq!(run.outcome, Outcome::Error);
     assert_eq!(
         run.cause,
@@ -178,7 +178,7 @@ fn an_rsync_failure_is_recorded_as_error() {
     let (_, admitted) = preview_and_admit(&sync);
     fs::remove_dir_all(&missing).unwrap();
 
-    let run = runner::run(&storage, &sync, admitted, &ActiveRun::default(), |_| {}).unwrap();
+    let run = runner::run(&storage, admitted, &ActiveRun::default(), |_| {}).unwrap();
 
     assert_eq!(run.outcome, Outcome::Error);
     // Mapped from rsync's exit code (23) and the state of the folders, never from its text.
@@ -221,13 +221,9 @@ fn run_reports_progress_with_the_current_file() {
     assert_eq!(preview.counts().total(), 3, "extras in B are not counted");
 
     let mut events = Vec::new();
-    let run = runner::run(
-        &storage,
-        &sync,
-        admitted,
-        &ActiveRun::default(),
-        |progress| events.push(progress.clone()),
-    )
+    let run = runner::run(&storage, admitted, &ActiveRun::default(), |progress| {
+        events.push(progress.clone())
+    })
     .unwrap();
 
     assert_eq!(run.outcome, Outcome::Ok);
@@ -259,7 +255,7 @@ fn cancel_kills_rsync_and_records_a_cancelled_run() {
     let (_, admitted) = preview_and_admit(&sync);
     let active = ActiveRun::default();
 
-    let run = runner::run(&storage, &sync, admitted, &active, |_| {
+    let run = runner::run(&storage, admitted, &active, |_| {
         active.cancel(false);
     })
     .unwrap();
@@ -295,7 +291,7 @@ fn the_active_run_is_freed_when_the_history_cannot_be_written() {
     let sync = saved("Copia di A", &a, &b);
     let (_, admitted) = preview_and_admit(&sync);
 
-    let result = runner::run(&storage, &sync, admitted, &active, |_| {});
+    let result = runner::run(&storage, admitted, &active, |_| {});
 
     assert!(result.is_err());
     assert!(!active.is_running());
@@ -350,7 +346,7 @@ fn mirror_deletes_extra_files_in_destination() {
     assert_eq!(preview.deleted.count, 2);
     assert!(preview.blocked.is_none());
 
-    let run = runner::run(&storage, &mirror, admitted, &ActiveRun::default(), |_| {}).unwrap();
+    let run = runner::run(&storage, admitted, &ActiveRun::default(), |_| {}).unwrap();
 
     assert_eq!(run.outcome, Outcome::Ok);
     assert_eq!(run.mode, SyncMode::Mirror);

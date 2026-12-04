@@ -34,15 +34,9 @@ pub async fn run_sync(
     let run = blocking({
         let app = app.clone();
         move || {
-            runner::run(
-                &storage,
-                &sync,
-                admitted,
-                &app.state::<ActiveRun>(),
-                |progress| {
-                    let _ = app.emit("run-progress", progress);
-                },
-            )
+            runner::run(&storage, admitted, &app.state::<ActiveRun>(), |progress| {
+                let _ = app.emit("run-progress", progress);
+            })
         }
     })
     .await;

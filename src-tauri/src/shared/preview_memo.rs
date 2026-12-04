@@ -40,18 +40,25 @@ struct Memo {
 pub struct PreviewMemo(Mutex<Memo>);
 
 /// The number of a preview, taken by `PreviewMemo::begin` when its request arrives. `preview`
-/// uses it up. Only `begin` makes one, so every preview has its own number.
+/// uses it up. The app has one managed `PreviewMemo`, and a `Ticket` is meant for the memo that
+/// gave it. Only `begin` makes one.
 #[derive(Debug)]
 pub struct Ticket(u64);
 
 /// The proof that `PreviewMemo::confirm` admitted a run. Only `confirm` makes it, and one proof
-/// starts one run: `runner::run` takes it by value. It holds the counts the run reports.
+/// starts one run: `runner::run` takes it by value. It holds the confirmed sync and the counts
+/// the run reports. The run reads its folders and mode from here, so it cannot use others.
 #[derive(Debug, PartialEq)]
 pub struct Admitted {
+    sync: SavedSync,
     counts: Counts,
 }
 
 impl Admitted {
+    pub fn sync(&self) -> &SavedSync {
+        &self.sync
+    }
+
     pub fn counts(&self) -> Counts {
         self.counts
     }
@@ -173,6 +180,7 @@ impl PreviewMemo {
             return Err(reason.into());
         }
         Ok(Admitted {
+            sync: sync.clone(),
             counts: remembered.counts,
         })
     }
@@ -242,9 +250,9 @@ mod tests {
         }
     }
 
-    /// What `confirm` gives a run that the memo admits with these counts.
-    fn admitted(counts: Counts) -> Result<Admitted, Explanation> {
-        Ok(Admitted { counts })
+    /// What `confirm` gives a run that the memo admits for `sync` with these counts.
+    fn admitted(sync: SavedSync, counts: Counts) -> Result<Admitted, Explanation> {
+        Ok(Admitted { sync, counts })
     }
 
     /// A dry run that must not start.
@@ -317,7 +325,7 @@ mod tests {
 
         assert_eq!(
             memo.confirm(Some(&token), &mirror, true),
-            admitted(counts(6, 0, 5))
+            admitted(mirror.clone(), counts(6, 0, 5))
         );
         assert_eq!(
             memo.confirm(Some(&token), &mirror, true),
@@ -326,11 +334,27 @@ mod tests {
         );
 
         let (folders, memo, token) = memo_with(SyncMode::Copy, preview_of(2, 1, 0));
+        let copy = folders.sync(SyncMode::Copy);
         assert_eq!(
-            memo.confirm(Some(&token), &folders.sync(SyncMode::Copy), false),
-            admitted(counts(2, 1, 0)),
+            memo.confirm(Some(&token), &copy, false),
+            admitted(copy.clone(), counts(2, 1, 0)),
             "copy needs no consent"
         );
+    }
+
+    #[test]
+    fn an_admitted_run_carries_the_sync_it_was_confirmed_for() {
+        let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 0, 1));
+        let asked = SavedSync {
+            id: 42,
+            name: "Archivio".into(),
+            ..folders.sync(SyncMode::Mirror)
+        };
+
+        let admitted = memo.confirm(Some(&token), &asked, true).unwrap();
+
+        assert_eq!(admitted.sync(), &asked);
+        assert_eq!(admitted.counts(), counts(2, 0, 1));
     }
 
     #[test]
@@ -392,7 +416,7 @@ mod tests {
             );
             assert_eq!(
                 memo.confirm(Some(&new), &folders.sync(mode), true),
-                admitted(counts(1, 0, 0)),
+                admitted(folders.sync(mode), counts(1, 0, 0)),
                 "the newer preview is still good"
             );
         }
@@ -466,7 +490,7 @@ mod tests {
             assert_eq!(late, None);
             assert_eq!(
                 memo.confirm(newer_token.as_deref(), &folders.sync(mode), true),
-                admitted(counts(1, 0, 0)),
+                admitted(folders.sync(mode), counts(1, 0, 0)),
                 "the newer preview keeps its token"
             );
         }
@@ -495,7 +519,7 @@ mod tests {
             assert_eq!(older, None, "the first request is the older preview");
             assert_eq!(
                 memo.confirm(newer.as_deref(), &folders.sync(mode), true),
-                admitted(counts(1, 0, 0)),
+                admitted(folders.sync(mode), counts(1, 0, 0)),
                 "the second request keeps its token"
             );
         }
@@ -650,13 +674,13 @@ mod tests {
         let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 0, 1));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Mirror), true),
-            admitted(counts(2, 0, 1))
+            admitted(folders.sync(SyncMode::Mirror), counts(2, 0, 1))
         );
 
         let (folders, memo, token) = memo_with(SyncMode::Mirror, preview_of(2, 1, 0));
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Mirror), false),
-            admitted(counts(2, 1, 0)),
+            admitted(folders.sync(SyncMode::Mirror), counts(2, 1, 0)),
             "nothing to delete: nothing to consent to"
         );
     }
@@ -692,7 +716,7 @@ mod tests {
 
         assert_eq!(
             memo.confirm(Some(&token), &folders.sync(SyncMode::Copy), false),
-            admitted(counts(1, 0, 0))
+            admitted(folders.sync(SyncMode::Copy), counts(1, 0, 0))
         );
     }
 

@@ -2,7 +2,7 @@
 
 use super::progress::{Progress, StdoutFollower};
 use crate::engine::{self, Verdict};
-use crate::shared::domain::{Counts, Outcome, Run, SavedSync, SyncMode};
+use crate::shared::domain::{Counts, Outcome, Run, SyncMode};
 use crate::shared::error_messages::{self, Explanation};
 use crate::shared::history_store;
 use crate::shared::preview_memo::Admitted;
@@ -119,17 +119,18 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// the engine cannot be started. It returns `Err` only when the history cannot be written.
 ///
 /// The caller must hold an `Admitted` from `PreviewMemo::confirm`. That call checked the token,
-/// the consent, the path rules and MirrorGuard for this A and B. `run` does not check them again.
+/// the consent, the path rules and MirrorGuard for the sync it holds. `run` takes A, B, the mode,
+/// the name and the id from `admitted`, and does not check them again.
 /// The counts of `admitted` give the total of `on_progress`. `run` calls it at most every
 /// `PROGRESS_EVERY` while the engine writes, and once more when the engine output ends.
 pub fn run(
     storage: &Storage,
-    sync: &SavedSync,
     admitted: Admitted,
     active: &ActiveRun,
     mut on_progress: impl FnMut(&Progress),
 ) -> Result<Run, Explanation> {
     let counts = admitted.counts();
+    let sync = admitted.sync();
     let (source, destination, mode) = (sync.source.as_str(), sync.destination.as_str(), sync.mode);
     let started = Local::now();
     let log = storage.log_file(&sync.name, started.naive_local());
